@@ -8,7 +8,8 @@
     "build": "tsc -b && vite build",
     "build:mac": "bash macos/build.sh",
     "lint": "eslint .",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "build:win": "npm run build && node windows/build.mjs"
   },
   "dependencies": {
     "@radix-ui/react-dialog": "^1.1.15",

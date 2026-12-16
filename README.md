@@ -21,6 +21,25 @@
 
 macOS 版使用系统通知。完成通知授权后，即使退出 Dayflow，已调度的日程和提醒仍可由 macOS 送达；通知支持点击打开、稍后 10 分钟，提醒事项也支持从通知中完成。
 
+### Windows 桌面版（x64）
+
+支持 Windows 10 22H2 / Windows 11 x64，需要 .NET Framework 4.8 和 [Microsoft Edge WebView2 Evergreen Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。如果系统中已有这两项，无需另外安装。
+
+如已有 `Dayflow-*-win-x64.zip`，请完整解压到单独的文件夹，双击其中的 `Dayflow.exe`。请保留同目录的 DLL 和 `www` 文件夹。应用从本地加载界面，无需启动开发服务器。
+
+**从源码构建**需要在 Windows x64 上安装 Node.js 20.19+（或 22.12+）和 npm，在仓库根目录运行：
+
+```powershell
+npm ci
+npm run build:win
+```
+
+构建脚本从 NuGet 下载固定版本的 WebView2 SDK 并校验 SHA-256，使用 .NET Framework 自带的 C# 编译器和 Windows 的 `tar.exe` 生成 `windows/dist/Dayflow-<版本号>-win-x64.zip`。本地构建的程序未签名。
+
+- 数据保存在 `%LOCALAPPDATA%\Dayflow\WebView2`。更新时请先退出应用，再解压新版到新文件夹。建议提前导出 JSON 备份。
+- 在 **设置与数据 → 通知** 中点击“开启”，再点击“测试”。应用运行时（含最小化）会检查到期提醒，点击通知可返回窗口。通知显示受 Windows 通知设置和勿扰模式影响。关闭窗口即退出，退出后不再检查提醒。
+
+
 ### 网页版
 
 网页版需要从源码运行，不需要安装 macOS 应用。
@@ -172,7 +191,7 @@ macOS 版的 ICS 与 JSON 导出使用系统“存储为”面板。
 ## 数据与隐私
 
 - 数据保存在当前浏览器或原生 WebView 的持久化 localStorage 中，不需要账号，也不会主动上传。
-- 网页版与 macOS 版的数据分别保存，目前不会自动同步；可通过 JSON 完整备份手动迁移。
+- 网页版、Windows 版与 macOS 版的数据分别保存，目前不会自动同步；可通过 JSON 完整备份手动迁移。
 - 清理浏览器网站数据，或卸载并删除应用数据，会移除本地内容。请定期备份。
 - 独立本地 API、MCP 持续双向接入、多设备自动同步和系统小组件仍属于后续规划。
 
