@@ -8,8 +8,16 @@ export function isNativeMacApp() {
   return typeof window !== 'undefined' && Boolean(window.webkit?.messageHandlers?.dayflow)
 }
 
+export function isWindowsApp() {
+  return typeof window !== 'undefined' && Boolean(window.dayflowWindows)
+}
+
+export function isNativeApp() {
+  return isNativeMacApp() || isWindowsApp()
+}
+
 function installBridge() {
-  if (bridgeInstalled || !isNativeMacApp()) return
+  if (bridgeInstalled || !isNativeApp()) return
   bridgeInstalled = true
   window.__dayflowNativeResolve = (id, result) => {
     const resolve = pendingRequests.get(id)
@@ -20,7 +28,7 @@ function installBridge() {
 }
 
 export function nativeRequest<T extends NativeReply = NativeReply>(type: string, payload: Record<string, unknown> = {}, timeoutMs = 15_000): Promise<T> {
-  if (!isNativeMacApp()) return Promise.reject(new Error('当前环境没有 macOS 原生桥接'))
+  if (!isNativeApp()) return Promise.reject(new Error('当前环境没有桌面应用支持'))
   installBridge()
   const id = `web-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
   return new Promise<T>((resolve, reject) => {
@@ -33,7 +41,14 @@ export function nativeRequest<T extends NativeReply = NativeReply>(type: string,
       resolve(result as T)
     })
     try {
-      window.webkit?.messageHandlers?.dayflow?.postMessage({ id, type, payload })
+      if (window.dayflowWindows) {
+        window.dayflowWindows.invoke(type, payload).then(
+          result => window.__dayflowNativeResolve?.(id, result),
+          () => window.__dayflowNativeResolve?.(id, { error: 'Windows 未能完成这项操作，请重试。' }),
+        )
+      } else {
+        window.webkit?.messageHandlers?.dayflow?.postMessage({ id, type, payload })
+      }
     } catch (error) {
       if (timer !== undefined) window.clearTimeout(timer)
       pendingRequests.delete(id)

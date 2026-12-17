@@ -1,16 +1,21 @@
-import { CalendarDays, CheckCircle2, ChevronRight, Database, Settings, Sparkles, Sun } from 'lucide-react'
+import { CalendarDays, CheckCircle2, ChevronRight, Database, Link2, Settings, Sparkles, Sun } from 'lucide-react'
 import { useCalendars } from '@/hooks/useCalendars'
 import { calendarContrastColor } from '@/types'
 import type { AppView, CalendarId } from '@/types'
 
 interface Props {
+  blocked: boolean
   view: AppView
   onViewChange: (view: AppView) => void
   enabledCalendars: CalendarId[]
   onToggleCalendar: (id: CalendarId) => void
   todayCount: number
   reminderCount: number
+  onEditCalendars: () => void
   onOpenSettings: () => void
+  mcpLabel?: string
+  mcpActive: boolean
+  onOpenMCP: () => void
 }
 
 const navigation = [
@@ -20,15 +25,10 @@ const navigation = [
   { id: 'import' as const, label: 'AI 导入', icon: Sparkles },
 ]
 
-export function AppSidebar({ view, onViewChange, enabledCalendars, onToggleCalendar, todayCount, reminderCount, onOpenSettings }: Props) {
+export function AppSidebar({ blocked, view, onViewChange, enabledCalendars, onToggleCalendar, todayCount, reminderCount, onEditCalendars, onOpenSettings, mcpLabel, mcpActive, onOpenMCP }: Props) {
   const CALENDARS = useCalendars()
   return (
     <aside className="app-sidebar" aria-label="主导航">
-      <div className="brand">
-        <div className="brand-icon" aria-hidden="true"><img className="brand-logo" src="./dayflow-logo.svg" alt="" /></div>
-        <div><strong>Dayflow</strong></div>
-      </div>
-
       <nav className="primary-nav">
         {navigation.map((item) => {
           const Icon = item.icon
@@ -45,7 +45,7 @@ export function AppSidebar({ view, onViewChange, enabledCalendars, onToggleCalen
       </nav>
 
       <div className="sidebar-section">
-        <div className="sidebar-section-heading"><div className="sidebar-section-title">我的日历</div><button onClick={onOpenSettings} aria-label="编辑日历标签">编辑</button></div>
+        <div className="sidebar-section-heading"><div className="sidebar-section-title">我的日历</div><button onClick={onEditCalendars} aria-label="编辑日历标签" aria-haspopup="dialog">编辑</button></div>
         <div className="calendar-filters">
           {(Object.keys(CALENDARS) as CalendarId[]).map((id) => (
             <button key={id} className="calendar-filter" onClick={() => onToggleCalendar(id)} role="checkbox" aria-checked={enabledCalendars.includes(id)} title={`${CALENDARS[id].name}：点击显示或隐藏`}>
@@ -59,8 +59,11 @@ export function AppSidebar({ view, onViewChange, enabledCalendars, onToggleCalen
       </div>
 
       <div className="sidebar-spacer" />
-      <div className="local-status"><Database size={14} /><span>已保存在此设备</span><span className="status-dot" /></div>
+      {mcpLabel && <button className="nav-item mcp-entry" onClick={onOpenMCP}>
+        <Link2 size={18} /><span>ChatGPT 接入</span><small className={mcpActive ? 'good' : ''}>{mcpLabel}</small>
+      </button>}
       <button className="nav-item settings-button" onClick={onOpenSettings}><Settings size={18} /><span>设置与数据</span></button>
+      <div className="local-status"><Database size={14} /><span>{blocked ? '读取失败 · 已暂停保存' : '保存在此设备'}</span>{!blocked && <span className="status-dot" />}</div>
     </aside>
   )
 }

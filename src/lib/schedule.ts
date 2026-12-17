@@ -1,6 +1,7 @@
+import { newId } from '@/lib/newId'
 import ICAL from 'ical.js'
 import type { CalendarId, CalendarMap, EventOccurrence, ImportEventPayload, ImportPayload, Reminder, RepeatRule, ScheduleEvent } from '@/types'
-import { isNativeMacApp, saveNativeFile } from '@/lib/nativeBridge'
+import { isNativeApp, saveNativeFile } from '@/lib/nativeBridge'
 
 export const DAY_MS = 86_400_000
 
@@ -23,6 +24,13 @@ export function atTime(base: Date, hour: number, minute = 0) {
 export function addDays(date: Date, amount: number) {
   const next = new Date(date)
   next.setDate(next.getDate() + amount)
+  return next
+}
+
+export function moveMonth(date: Date, distance: number) {
+  const next = new Date(date)
+  next.setMonth(next.getMonth() + distance, 1)
+  next.setDate(Math.min(date.getDate(), new Date(next.getFullYear(), next.getMonth() + 1, 0).getDate()))
   return next
 }
 
@@ -79,46 +87,116 @@ export function createInitialReminders(): Reminder[] {
   ]
 }
 
-function occursOn(event: ScheduleEvent, day: Date) {
-  const start = new Date(event.start)
-  const target = startOfDay(day)
-  const first = startOfDay(start)
-  if (target < first) return false
-  const days = Math.round((target.getTime() - first.getTime()) / DAY_MS)
-  const lastDayOfTargetMonth = new Date(target.getFullYear(), target.getMonth() + 1, 0).getDate()
+// ICS data uses a civil date for each iteration. Cache expansion per immutable
+// event so looking at a month or planning 370 days of alerts traverses it once.
+type Expansion = { iterator: ReturnType<ICAL.Recur['iterator']>; dates: Set<string>; through: string; done: boolean }
+const expansions = new WeakMap<ScheduleEvent, Expansion>()
+
+function parseRule(value: string, repeat: RepeatRule) {
+  const fail = () => { throw new Error('暂不支持这条重复规则，请先将它拆成独立日程。') }
+  if (typeof value !== 'string' || !value || value.length > 512) fail()
+  const parts = value.split(';')
+  const seen = new Set<string>()
+  for (const part of parts) {
+    const key = part.split('=')[0]
+    if (seen.has(key)) fail()
+    seen.add(key)
+    if (/^FREQ=(DAILY|WEEKLY|MONTHLY|YEARLY)$/.test(part) ||
+        /^(COUNT|INTERVAL)=[1-9]\d{0,5}$/.test(part) ||
+        /^UNTIL=\d{8}(T\d{6}Z?)?$/.test(part) ||
+        /^WKST=(MO|TU|WE|TH|FR|SA|SU)$/.test(part)) continue
+    if (repeat === 'weekly' && /^BYDAY=(MO|TU|WE|TH|FR|SA|SU)(,(MO|TU|WE|TH|FR|SA|SU)){0,6}$/.test(part)) continue
+    fail()
+  }
+  if (!seen.has('FREQ') || (seen.has('COUNT') && seen.has('UNTIL'))) fail()
+  const rule = ICAL.Recur.fromString(value)
+  if (rule.freq.toLowerCase() !== repeat || rule.interval > 999) fail()
+  return rule
+}
+
+function onRule(event: ScheduleEvent, day: Date) {
+  const key = dateKey(day)
+  let cache = expansions.get(event)
+  if (!cache) {
+    const start = event.allDay ? ICAL.Time.fromDateString(event.start.slice(0, 10)) : ICAL.Time.fromJSDate(new Date(event.start))
+    const rule = parseRule(event.rrule!, event.repeat)
+    if (rule.until?.zone === ICAL.Timezone.utcTimezone) rule.until = ICAL.Time.fromJSDate(rule.until.toJSDate())
+    cache = { iterator: rule.iterator(start), dates: new Set(), through: '', done: false }
+    expansions.set(event, cache)
+  }
+  while (!cache.done && cache.through < key) {
+    const next = cache.iterator.next()
+    const date = next?.toString().slice(0, 10)
+    if (!date || date <= cache.through || date.length !== 10) { cache.done = true; break }
+    cache.dates.add(date)
+    cache.through = date
+  }
+  return cache.dates.has(key)
+}
+
+function occursOn(event: ScheduleEvent, day: Date, first: Date) {
+  if (day < first || event.exdates?.includes(dateKey(day))) return false
+  if (event.rrule) return onRule(event, day)
+  const days = Math.round((day.getTime() - first.getTime()) / DAY_MS)
+  const monthDay = Math.min(first.getDate(), new Date(day.getFullYear(), day.getMonth() + 1, 0).getDate())
   switch (event.repeat) {
     case 'daily': return true
     case 'weekly': return days % 7 === 0
-    case 'monthly': return target.getDate() === Math.min(first.getDate(), lastDayOfTargetMonth)
-    case 'yearly': return target.getMonth() === first.getMonth() && target.getDate() === Math.min(first.getDate(), lastDayOfTargetMonth)
-    default: return isSameDay(start, target) || (new Date(event.end) > target && start < addDays(target, 1))
+    case 'monthly': return day.getDate() === monthDay
+    case 'yearly': return day.getMonth() === first.getMonth() && day.getDate() === monthDay
+    default: return false
   }
 }
 
 export function eventsForDay(events: ScheduleEvent[], day: Date): EventOccurrence[] {
   const result: EventOccurrence[] = []
+  const target = startOfDay(day)
+  const tomorrow = addDays(target, 1)
   for (const event of events) {
-    if (!occursOn(event, day)) continue
     const originalStart = new Date(event.start)
+    if (originalStart >= tomorrow) continue
     const originalEnd = new Date(event.end)
-    const start = new Date(day)
-    start.setHours(originalStart.getHours(), originalStart.getMinutes(), 0, 0)
-    const duration = Math.max(originalEnd.getTime() - originalStart.getTime(), 30 * 60_000)
-    const end = new Date(start.getTime() + duration)
     if (event.repeat === 'none') {
-      result.push({ event, start: originalStart, end: originalEnd })
-    } else {
-      result.push({ event, start, end })
+      if (originalEnd > target) result.push({ event, start: originalStart, end: originalEnd })
+      continue
+    }
+    const first = startOfDay(originalStart)
+    const duration = +originalEnd - +originalStart
+    const days = Math.round((+startOfDay(originalEnd) - +first) / DAY_MS)
+    // Walk back across midnight for repeats that began before today.
+    const lookback = event.allDay ? days : Math.ceil(duration / DAY_MS)
+    for (let offset = 0; offset <= lookback; offset++) {
+      const base = addDays(target, -offset)
+      if (base < first) break
+      const start = new Date(base)
+      start.setHours(originalStart.getHours(), originalStart.getMinutes(), 0, 0)
+      const end = event.allDay ? addDays(base, days) : new Date(+start + duration)
+      if (event.allDay) end.setHours(23, 59, 0, 0)
+      if (end <= target) break
+      if (occursOn(event, base, first)) result.push({ event, start, end })
     }
   }
-  return result.sort((a, b) => Number(a.event.allDay === false) - Number(b.event.allDay === false) || a.start.getTime() - b.start.getTime())
+  return result.sort((a, b) => Number(b.event.allDay) - Number(a.event.allDay) || +a.start - +b.start)
 }
 
 export function monthGrid(date: Date) {
   const first = new Date(date.getFullYear(), date.getMonth(), 1)
   const mondayOffset = (first.getDay() + 6) % 7
   const start = addDays(first, -mondayOffset)
-  return Array.from({ length: 42 }, (_, index) => addDays(start, index))
+  const lastDay = new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate()
+  const weeks = Math.ceil((mondayOffset + lastDay) / 7)
+  return Array.from({ length: weeks * 7 }, (_, index) => addDays(start, index))
+}
+
+// Header includes padding and the grid line. The overflow control lives in
+// that header, so it never displaces a visible event or falls below the cell.
+export function monthLayout(height: number, weeks: number, width: number) {
+  const row = Math.floor(height / weeks)
+  const spacious = row >= 114
+  const header = spacious ? 38 : 32
+  const pitch = spacious ? 23 : 20
+  const limit = width < 490 ? 0 : Math.max(0, Math.floor((row - header) / pitch))
+  return { limit, header, pitch }
 }
 
 export function weekDays(date: Date) {
@@ -171,33 +249,81 @@ export function isDuplicate(candidate: ImportEventPayload, events: ScheduleEvent
   return eventsForDay(events, candidateStart).some(({ event, start: occStart }) => event.title.trim() === title && occStart.getTime() === start)
 }
 
-export function normalizeImport(payload: ImportPayload, calendars: CalendarMap): ImportEventPayload[] {
-  if (!payload || !Array.isArray(payload.events)) throw new Error('内容中缺少 events 数组')
-  return payload.events.map((item, index) => {
-    if (!item.title?.trim()) throw new Error(`第 ${index + 1} 项缺少标题`)
-    if (!item.start || Number.isNaN(new Date(item.start).getTime())) throw new Error(`第 ${index + 1} 项的开始时间无效`)
-    const start = new Date(item.start)
-    const end = item.end ? new Date(item.end) : new Date(start.getTime() + 3600000)
-    if (Number.isNaN(end.getTime()) || end <= start) throw new Error(`第 ${index + 1} 项的结束时间无效`)
+export function validLocalDate(value: unknown): value is string {
+  if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(value)) return false
+  const date = new Date(value)
+  return Number.isFinite(+date) && localISO(date) === value
+}
+
+function importDate(value: unknown, label: string) {
+  if (typeof value === 'string') {
+    const match = /^(\d{4}-\d\d-\d\d)(T\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:\d\d)?)?$/.exec(value)
+    if (match && validLocalDate(match[1] + 'T12:00')) {
+      const input = match[2] ? value : value + 'T00:00'
+      const date = new Date(input)
+      if (Number.isFinite(+date) && (match[5] || localISO(date) === input.slice(0, 16))) {
+        date.setSeconds(0, 0)
+        return date
+      }
+    }
+  }
+  throw new Error(label + '时间无效')
+}
+
+export function normalizeImport(payload: ImportPayload | ImportEventPayload | ImportEventPayload[], calendars: CalendarMap): ImportEventPayload[] {
+  if (!payload || typeof payload !== 'object') throw new Error('请选择日程或包含 events 数组的 JSON。')
+  const items = Array.isArray(payload) ? payload : 'events' in payload ? payload.events : [payload]
+  if (!Array.isArray(items) || !items.length) throw new Error('没有可导入的日程，请补充日期、时间和安排。')
+  return items.map((item, index) => {
+    const label = `第 ${index+1} 项`
+    if (typeof item?.title !== 'string' || !item.title.trim()) throw new Error(label + '缺少标题')
+    if ((item.allDay !== undefined && typeof item.allDay !== 'boolean') ||
+        [item.location, item.notes, item.calendar].some(value => value !== undefined && typeof value !== 'string')) throw new Error(label + '的字段类型无效')
+    const start = importDate(item.start, label + '的开始')
+    const end = item.end !== undefined ? importDate(item.end, label + '的结束') : new Date(+start + (item.allDay ? 0 : 3600000))
+    if (item.allDay) { start.setHours(0, 0, 0, 0); end.setHours(23, 59, 0, 0) }
+    if (end <= start) throw new Error(label + '的结束时间无效')
     const reminder = item.reminder ?? 15
-    if (!Number.isFinite(reminder) || reminder < -1 || reminder > 1_440) throw new Error(`第 ${index + 1} 项的提醒时间无效`)
+    if (!Number.isInteger(reminder) || reminder < -1 || reminder > 1440) throw new Error(label + '的提醒时间无效')
+    const repeat = item.repeat ?? 'none'
+    if (!['none','daily','weekly','monthly','yearly'].includes(repeat)) throw new Error(label + '的重复规则无效')
+    if (repeat !== 'none' && +end - +start > 367 * DAY_MS) throw new Error(label + '单次重复日程过长')
+    if (item.rrule !== undefined) parseRule(item.rrule, repeat)
+    if (item.exdates !== undefined && (repeat === 'none' || !Array.isArray(item.exdates) ||
+      item.exdates.some((v: unknown) => typeof v !== 'string' || !validLocalDate(v + 'T12:00')))) throw new Error(label + '的排除日期无效')
     return {
-      ...item,
-      title: item.title.trim(),
-      start: localISO(start),
-      end: localISO(end),
+      title: item.title.trim(), start: localISO(start), end: localISO(end),
       calendar: item.calendar && Object.hasOwn(calendars, item.calendar) ? item.calendar : 'work',
-      reminder,
-      repeat: item.repeat || 'none',
+      location: item.location, notes: item.notes, allDay: item.allDay ?? false, reminder, repeat,
+      rrule: item.rrule, exdates: item.exdates,
     }
   })
 }
 
+export function reviewImports(items: ImportEventPayload[], events: ScheduleEvent[]) {
+  const keys = new Set<string>()
+  const rows = items.map(item => {
+    const key = JSON.stringify([item.title.trim(), +new Date(item.start)])
+    const duplicate = keys.has(key) || isDuplicate(item, events)
+    keys.add(key)
+    return { duplicate, conflict: !duplicate && hasConflict(item, events) }
+  })
+  const timed = items.flatMap((item, i) => item.allDay || rows[i].duplicate ? [] : [{
+    i, start: +new Date(item.start), end: item.end ? +new Date(item.end) : +new Date(item.start) + 3600000,
+  }]).sort((a,b) => a.start-b.start)
+  let last: typeof timed[number] | undefined
+  for (const entry of timed) {
+    if (last && entry.start < last.end) rows[entry.i].conflict = rows[last.i].conflict = true
+    if (!last || entry.end > last.end) last = entry
+  }
+  return rows
+}
+
 export function toScheduleEvent(item: ImportEventPayload, source = 'AI 导入'): ScheduleEvent {
   return {
-    id: crypto.randomUUID(), title: item.title, start: item.start, end: item.end || localISO(new Date(new Date(item.start).getTime() + 3600000)),
+    id: newId(), title: item.title, start: item.start, end: item.end || localISO(new Date(new Date(item.start).getTime() + 3600000)),
     allDay: Boolean(item.allDay), calendar: item.calendar || 'work', location: item.location, notes: item.notes,
-    reminder: item.reminder ?? 15, repeat: item.repeat || 'none', source, createdAt: new Date().toISOString(),
+    reminder: item.reminder ?? 15, repeat: item.repeat || 'none', rrule: item.rrule, exdates: item.exdates, source, createdAt: new Date().toISOString(),
   }
 }
 
@@ -223,17 +349,44 @@ export function parseICS(text: string): ImportEventPayload[] {
   return items.map((component) => {
     const event = new ICAL.Event(component)
     const recur = component.getFirstPropertyValue('rrule') as ICAL.Recur | null
-    const freq = recur?.freq?.toLowerCase() as RepeatRule | undefined
+    const repeat = (recur?.freq?.toLowerCase() ?? 'none') as RepeatRule
+    const rrule = recur?.toString()
+    if (component.getAllProperties('rrule').length > 1 || ['rdate','exrule','recurrence-id'].some(name => component.hasProperty(name))) {
+      throw new Error('文件包含暂不支持的重复例外或额外日期，请先拆分该系列。')
+    }
+    if (rrule) parseRule(rrule, repeat)
+    const exdates = component.getAllProperties('exdate').flatMap(prop => prop.getValues().map(value => {
+      if (!(value instanceof ICAL.Time) || !rrule) throw new Error('重复日程的排除日期无法识别。')
+      return dateKey(value.toJSDate())
+    }))
+    const alarms = component.getAllSubcomponents('valarm')
+    let reminder = -1
+    if (alarms.length) {
+      const prop = alarms[0].getFirstProperty('trigger')
+      const trigger = prop?.getFirstValue()
+      if (alarms.length !== 1 || !(trigger instanceof ICAL.Duration) || prop?.getParameter('related') === 'END') {
+        throw new Error('目前每项日程支持一个相对开始时间的提醒。请先调整日历文件。')
+      }
+      reminder = -trigger.toSeconds() / 60 || 0
+      if (reminder < 0 || reminder > 1440 || !Number.isInteger(reminder)) throw new Error('仅支持提前 0 至 1440 分钟的提醒。')
+    }
+    const first = event.startDate
+    const last = event.endDate
+    if (!first || !last || first.isDate !== last.isDate) throw new Error('日程起止日期不完整。')
+    for (const key of ['dtstart','dtend']) {
+      const zone = component.getFirstProperty(key)?.getParameter('tzid')
+      const stamp = component.getFirstPropertyValue(key)
+      if (zone && stamp instanceof ICAL.Time && stamp.zone === ICAL.Timezone.localTimezone &&
+        zone !== Intl.DateTimeFormat().resolvedOptions().timeZone) throw new Error('文件缺少时区定义，请改用本地时间或 UTC 导出。')
+    }
+    const end = last.isDate ? atTime(addDays(last.toJSDate(), -1), 23, 59) : localISO(last.toJSDate())
     return {
       title: event.summary || '无标题日程',
-      start: localISO(event.startDate.toJSDate()),
-      end: localISO(event.endDate.toJSDate()),
-      allDay: event.startDate.isDate,
+      start: localISO(first.toJSDate()), end, allDay: first.isDate,
       location: event.location || undefined,
       notes: event.description || undefined,
       calendar: 'work',
-      reminder: 15,
-      repeat: freq && ['daily', 'weekly', 'monthly', 'yearly'].includes(freq) ? freq : 'none',
+      reminder, repeat, rrule, exdates: exdates.length ? exdates : undefined,
     }
   })
 }
@@ -246,10 +399,13 @@ export function exportICS(events: ScheduleEvent[]) {
   events.forEach((item) => {
     const component = new ICAL.Component('vevent')
     component.updatePropertyWithValue('uid', item.id)
-    component.updatePropertyWithValue('dtstamp', ICAL.Time.fromJSDate(new Date()))
+    component.updatePropertyWithValue('dtstamp', ICAL.Time.fromJSDate(new Date(), true))
     if (item.allDay) {
       const startDay = startOfDay(new Date(item.start))
-      const endExclusive = addDays(startOfDay(new Date(item.end)), 1)
+      // Old Dayflow imports kept midnight of the following day as the exclusive end.
+      const last = new Date(item.end)
+      const exclusive = last.getHours() === 0 && last.getMinutes() === 0 && last > startDay
+      const endExclusive = addDays(startOfDay(last), exclusive ? 0 : 1)
       component.updatePropertyWithValue('dtstart', ICAL.Time.fromDateString(dateKey(startDay)))
       component.updatePropertyWithValue('dtend', ICAL.Time.fromDateString(dateKey(endExclusive)))
     } else {
@@ -259,7 +415,13 @@ export function exportICS(events: ScheduleEvent[]) {
     component.updatePropertyWithValue('summary', item.title)
     if (item.location) component.updatePropertyWithValue('location', item.location)
     if (item.notes) component.updatePropertyWithValue('description', item.notes)
-    if (item.repeat !== 'none') component.updatePropertyWithValue('rrule', new ICAL.Recur({ freq: item.repeat.toUpperCase() }))
+    if (item.repeat !== 'none') {
+      component.updatePropertyWithValue('rrule', item.rrule ? parseRule(item.rrule, item.repeat) : new ICAL.Recur({ freq: item.repeat.toUpperCase() }))
+      for (const date of item.exdates ?? []) {
+        const value = item.allDay ? ICAL.Time.fromDateString(date) : ICAL.Time.fromJSDate(new Date(date + 'T' + localISO(new Date(item.start)).slice(11)))
+        component.addPropertyWithValue('exdate', value)
+      }
+    }
     if (Number.isFinite(item.reminder) && item.reminder >= 0) {
       const alarm = new ICAL.Component('valarm')
       alarm.updatePropertyWithValue('action', 'DISPLAY')
@@ -273,7 +435,7 @@ export function exportICS(events: ScheduleEvent[]) {
 }
 
 export async function downloadFile(content: string, filename: string, type: string): Promise<boolean> {
-  if (isNativeMacApp()) return saveNativeFile(filename, content, type)
+  if (isNativeApp()) return saveNativeFile(filename, content, type)
   const blob = new Blob([content], { type })
   const url = URL.createObjectURL(blob)
   const anchor = document.createElement('a')

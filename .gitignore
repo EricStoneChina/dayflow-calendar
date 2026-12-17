@@ -34,3 +34,8 @@ info.md
 *.key
 *.p12
 *.mobileprovision
+
+# Windows release build
+windows/.stage/
+windows/.cache/
+windows/output/

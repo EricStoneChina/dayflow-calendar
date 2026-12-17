@@ -1,3 +1,4 @@
+import { newId } from '@/lib/newId'
 import { useState } from 'react'
 import { CalendarDays, MapPin, Repeat2, Trash2 } from 'lucide-react'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -38,8 +39,9 @@ export function EventDialog({ open, event, defaultDate, onOpenChange, onSave, on
     const end = allDay ? atTime(new Date(`${endDate}T00:00`), 23, 59) : `${endDate}T${endTime}`
     if (new Date(end) <= new Date(start)) { setError('结束时间需要晚于开始时间'); return }
     onSave({
-      id: event?.id || crypto.randomUUID(), title: title.trim(), start, end, allDay, calendar,
+      id: event?.id || newId(), title: title.trim(), start, end, allDay, calendar,
       location: location.trim() || undefined, notes: notes.trim() || undefined, reminder, repeat,
+      ...(event && event.repeat === repeat && { rrule: event.rrule, exdates: event.exdates }),
       source: event?.source, createdAt: event?.createdAt || new Date().toISOString(),
     })
   }
@@ -59,7 +61,8 @@ export function EventDialog({ open, event, defaultDate, onOpenChange, onSave, on
             </div></div>
             <label className="form-row toggle-row"><span>全天</span><input type="checkbox" className="apple-switch" checked={allDay} onChange={(e) => setAllDay(e.target.checked)} /></label>
             <label className="form-row"><span>重复</span><div className="select-with-icon"><Repeat2 size={15} /><select value={repeat} onChange={(e) => setRepeat(e.target.value as RepeatRule)}><option value="none">永不</option><option value="daily">每天</option><option value="weekly">每周</option><option value="monthly">每月</option><option value="yearly">每年</option></select></div></label>
-            <label className="form-row"><span>提醒</span><select value={reminder} onChange={(e) => setReminder(Number(e.target.value))}><option value={0}>日程开始时</option><option value={5}>提前 5 分钟</option><option value={15}>提前 15 分钟</option><option value={30}>提前 30 分钟</option><option value={60}>提前 1 小时</option><option value={1440}>提前 1 天</option><option value={-1}>不提醒</option></select></label>
+            {event?.rrule && <p className="settings-help">{event.repeat === repeat ? '保留导入的重复规则 · ' + event.rrule : '更改重复类型将清除原有间隔、结束条件及排除日期。'}</p>}
+            <label className="form-row"><span>提醒</span><select value={reminder} onChange={(e) => setReminder(Number(e.target.value))}><option value={0}>日程开始时</option><option value={5}>提前 5 分钟</option><option value={15}>提前 15 分钟</option><option value={30}>提前 30 分钟</option><option value={60}>提前 1 小时</option><option value={1440}>提前 1 天</option><option value={-1}>不提醒</option>{![0, 5, 15, 30, 60, 1440, -1].includes(reminder) && <option value={reminder}>提前 {reminder} 分钟</option>}</select></label>
           </div>
           <div className="form-section">
             <label className="form-row"><span>日历</span><select aria-label="日历" value={calendar} onChange={(e) => setCalendar(e.target.value as CalendarId)}>{Object.entries(CALENDARS).map(([id, item]) => <option key={id} value={id}>{item.name}</option>)}</select></label>

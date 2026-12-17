@@ -1,4 +1,4 @@
-import { Command, Keyboard } from 'lucide-react'
+import { Keyboard } from 'lucide-react'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 
 const shortcuts = [
@@ -14,6 +14,6 @@ export function ShortcutsDialog({ open, onOpenChange }: { open: boolean; onOpenC
   return <Dialog open={open} onOpenChange={onOpenChange}><DialogContent className="schedule-dialog shortcuts-dialog">
     <DialogHeader><DialogTitle><Keyboard size={21} />键盘快捷键</DialogTitle><DialogDescription>不用离开键盘，也能快速安排一天。</DialogDescription></DialogHeader>
     <div className="shortcut-list">{shortcuts.map((shortcut) => <div className="shortcut-row" key={shortcut.name}><div><strong>{shortcut.name}</strong><span>{shortcut.description}</span></div><div className="shortcut-keys">{shortcut.keys.map((key) => <kbd key={key}>{key}</kbd>)}</div></div>)}</div>
-    <div className="shortcut-note"><Command size={14} />输入内容时快捷键会自动暂停，不会干扰编辑。</div>
+    <div className="shortcut-note"><Keyboard size={14} />输入内容时快捷键会自动暂停，不会干扰编辑。</div>
   </DialogContent></Dialog>
 }

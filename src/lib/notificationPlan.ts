@@ -28,10 +28,22 @@ export function buildNativeNotificationPlan(
   const requestIds = new Set<string>()
   const nowTime = now.getTime()
 
+  // A bounded, chronological queue. Insert after existing ties to preserve
+  // the order in which events/reminders were supplied to the planner.
+  function cutoff() {
+    return items.length < MAX_NATIVE_NOTIFICATIONS ? Infinity : items[items.length - 1].fireAt
+  }
+
   function add(item: NativeNotificationItem) {
     if (!Number.isFinite(item.fireAt) || item.fireAt <= nowTime || requestIds.has(item.requestId)) return
+    if (item.fireAt >= cutoff()) return
+    const index = items.findIndex(current => current.fireAt > item.fireAt)
+    items.splice(index < 0 ? items.length : index, 0, item)
     requestIds.add(item.requestId)
-    items.push(item)
+    if (items.length > MAX_NATIVE_NOTIFICATIONS) {
+      const removed = items.pop()
+      if (removed) requestIds.delete(removed.requestId)
+    }
   }
 
   events.forEach((event) => {
@@ -54,19 +66,25 @@ export function buildNativeNotificationPlan(
       return
     }
 
+    const lead = event.reminder * 60_000
     const lookBehindDays = Math.max(1, Math.ceil(event.reminder / 1_440) + 1)
     const firstDay = addDays(startOfDay(now), -lookBehindDays)
     for (let offset = 0; offset < lookBehindDays + 370; offset += 1) {
       const day = addDays(firstDay, offset)
-      eventsForDay([event], day).forEach(({ start }) => {
-        const occurrenceStart = new Date(start)
+      // Older overnight occurrences were seen on their start date. Even a
+      // midnight start cannot enter the queue once this boundary is reached.
+      if (day.getTime() - lead >= cutoff()) break
+      eventsForDay([event], day).forEach(({ start: occurrenceStart }) => {
+        const fireAt = occurrenceStart.getTime() - lead
+        const requestId = `event.${event.id}.${occurrenceStart.getTime()}`
+        if (fireAt <= nowTime || fireAt >= cutoff() || requestIds.has(requestId)) return
         add({
-          requestId: `event.${event.id}.${occurrenceStart.getTime()}`,
+          requestId,
           kind: 'event',
           entityId: event.id,
           title: event.title,
           body: `${event.allDay ? '全天' : formatTime(occurrenceStart)} 开始 · ${calendarName}${location}`,
-          fireAt: occurrenceStart.getTime() - event.reminder * 60_000,
+          fireAt,
           occurrenceStart: occurrenceStart.toISOString(),
         })
       })
@@ -88,5 +106,5 @@ export function buildNativeNotificationPlan(
     })
   })
 
-  return items.sort((a, b) => a.fireAt - b.fireAt).slice(0, MAX_NATIVE_NOTIFICATIONS)
+  return items
 }

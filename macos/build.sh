@@ -7,15 +7,20 @@ WEB_DIST="$PROJECT_DIR/dist"
 BUILD_DIR="$MACOS_DIR/.build"
 OUTPUT_DIR="$MACOS_DIR/dist-mac"
 APP_BUNDLE="$OUTPUT_DIR/Dayflow.app"
-DMG_PATH="$OUTPUT_DIR/Dayflow-1.0.0-arm64.dmg"
+DMG_PATH="$OUTPUT_DIR/Dayflow-1.2.3-arm64.dmg"
 SKIP_WEB=0
 
+APP_ONLY=0
+if [[ "${1:-}" == "--app-only" ]]; then
+    APP_ONLY=1
+    shift
+fi
 if [[ "${1:-}" == "--skip-web" ]]; then
     SKIP_WEB=1
     shift
 fi
 if [[ $# -ne 0 ]]; then
-    echo "Usage: $0 [--skip-web]" >&2
+    echo "Usage: $0 [--app-only] [--skip-web]" >&2
     exit 64
 fi
 
@@ -31,13 +36,15 @@ if [[ ! -f "$WEB_DIST/index.html" ]]; then
     exit 1
 fi
 
-rm -rf "$BUILD_DIR"
-rm -rf "$APP_BUNDLE"
-rm -f "$DMG_PATH"
 mkdir -p "$BUILD_DIR" "$OUTPUT_DIR"
+CACHE="$BUILD_DIR/swift-cache"
+BUILD_DIR="$(mktemp -d "$BUILD_DIR/build.XXXXXXXX")"
 
-echo "==> Generating Dayflow.icns with Pillow and iconutil"
-python3 "$MACOS_DIR/generate_icons.py" --output-dir "$BUILD_DIR/icons"
+ICON="$MACOS_DIR/Dayflow.icns"
+if [[ ! -f "$ICON" ]]; then
+    python3 "$MACOS_DIR/generate_icons.py" --output-dir "$BUILD_DIR/icons"
+    ICON="$BUILD_DIR/icons/Dayflow.icns"
+fi
 
 NATIVE_STAGE="$BUILD_DIR/Dayflow.native"
 CONTENTS="$NATIVE_STAGE/Contents"
@@ -50,25 +57,31 @@ swiftc \
     -O \
     -swift-version 6 \
     -target arm64-apple-macosx13.0 \
+    -module-cache-path "$CACHE" \
     -module-name Dayflow \
     -framework AppKit \
+    -framework Security \
     -framework WebKit \
     -framework UserNotifications \
     -o "$MACOS_BIN/Dayflow" \
     "$MACOS_DIR"/Sources/*.swift
 
 cp "$MACOS_DIR/Info.plist" "$CONTENTS/Info.plist"
-cp "$BUILD_DIR/icons/Dayflow.icns" "$RESOURCES/Dayflow.icns"
+cp "$ICON" "$RESOURCES/Dayflow.icns"
 cp -RX "$WEB_DIST" "$RESOURCES/Web"
+cp "$PROJECT_DIR/scripts/dayflow-mcp.mjs" "$RESOURCES/dayflow-mcp.mjs"
 plutil -lint "$CONTENTS/Info.plist"
 
 echo "==> Applying ad-hoc signature and verifying"
 # Some Documents providers add FinderInfo to .app roots while codesign runs.
 # Build cleanly and sign under a neutral extension without xattr mutation.
 codesign --force --sign - --timestamp=none "$NATIVE_STAGE"
+if [[ -e "$APP_BUNDLE" ]]; then mv "$APP_BUNDLE" "$BUILD_DIR/Previous.app"; fi
 mv "$NATIVE_STAGE" "$APP_BUNDLE"
 codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
 
+if [[ $APP_ONLY -eq 1 ]]; then exit 0; fi
+if [[ -e "$DMG_PATH" ]]; then mv "$DMG_PATH" "$BUILD_DIR/Previous.dmg"; fi
 DMG_MOUNT="$BUILD_DIR/dmg-mount"
 DMG_RW="$BUILD_DIR/Dayflow-readwrite.dmg"
 APP_SIZE_KB="$(du -sk "$APP_BUNDLE" | awk '{print $1}')"

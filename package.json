@@ -1,12 +1,16 @@
 {
   "name": "dayflow",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.2.4",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
+    "build:windows": "npm run build && bash light/build.sh",
+    "test:windows": "node light/test.mjs",
+    "verify:windows": "python3 light/verify.py",
     "build:mac": "bash macos/build.sh",
+    "test": "node --test --test-concurrency=1 tests/*.test.mjs",
     "lint": "eslint .",
     "preview": "vite preview"
   },

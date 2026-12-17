@@ -4,7 +4,7 @@
 
 @layer base {
   :root {
-    --primitive-blue: oklch(0.58 0.205 259);
+    --primitive-blue: #4c54d6;
     --primitive-red: oklch(0.63 0.22 27);
     --primitive-ink: oklch(0.22 0.012 260);
     --primitive-paper: oklch(0.985 0.003 250);
@@ -28,19 +28,21 @@
     --input: 240 5.9% 88%;
     --ring: 211 100% 50%;
     --radius: 0.75rem;
-    --app-bg: oklch(0.975 0.003 250);
-    --surface: oklch(0.995 0.002 250);
+    --app-bg: #f7f8fc;
+    --surface: #fff;
     --surface-raised: oklch(1 0 0);
-    --sidebar-bg: oklch(0.955 0.005 250 / 0.88);
-    --sidebar-active: oklch(0.90 0.008 250 / 0.78);
-    --text-primary: oklch(0.22 0.012 260);
-    --text-secondary: oklch(0.47 0.015 260);
-    --text-tertiary: oklch(0.57 0.014 260);
-    --line: oklch(0.88 0.006 250 / 0.8);
-    --line-strong: oklch(0.81 0.008 250);
+    --sidebar-bg: #f3f5fb;
+    --sidebar-active: #e7eaf4;
+    --text-primary: #20253a;
+    --text-secondary: #50596e;
+    --text-tertiary: #68728b;
+    --line: #e2e6ef;
+    --line-strong: #b1bacc;
     --accent-blue: var(--primitive-blue);
-    --accent-blue-hover: oklch(0.53 0.20 259);
-    --accent-soft: oklch(0.95 0.025 259);
+    --accent-solid: #4c54d6;
+    --success: #117554;
+    --accent-blue-hover: #3f45bc;
+    --accent-soft: #e9ebff;
     --danger: var(--primitive-red);
     --shadow-dialog: 0 24px 80px oklch(0.2 0.02 260 / 0.2), 0 2px 12px oklch(0.2 0.02 260 / 0.08);
   }
@@ -63,19 +65,21 @@
     --border: 240 4% 23%;
     --input: 240 4% 25%;
     --ring: 210 100% 60%;
-    --app-bg: oklch(0.16 0.012 260);
-    --surface: oklch(0.19 0.012 260);
-    --surface-raised: oklch(0.225 0.012 260);
-    --sidebar-bg: oklch(0.18 0.012 260 / 0.9);
+    --app-bg: #121622;
+    --surface: #1a1f2d;
+    --surface-raised: #22283a;
+    --sidebar-bg: #171b28;
     --sidebar-active: oklch(0.29 0.014 260 / 0.82);
     --text-primary: oklch(0.95 0.005 250);
     --text-secondary: oklch(0.75 0.01 260);
-    --text-tertiary: oklch(0.65 0.01 260);
-    --line: oklch(0.34 0.012 260 / 0.72);
+    --text-tertiary: #a1abc3;
+    --line: #30374b;
     --line-strong: oklch(0.42 0.012 260);
-    --accent-blue: oklch(0.67 0.18 259);
-    --accent-blue-hover: oklch(0.72 0.17 259);
-    --accent-soft: oklch(0.27 0.04 259);
+    --accent-blue: #a1abff;
+    --accent-solid: #535cdb;
+    --success: #60d6b2;
+    --accent-blue-hover: #b6bfff;
+    --accent-soft: #2b3055;
     --danger: oklch(0.69 0.19 27);
     --shadow-dialog: 0 24px 80px oklch(0 0 0 / 0.48), 0 2px 12px oklch(0 0 0 / 0.28);
   }
@@ -85,7 +89,7 @@
   body {
     background: var(--app-bg);
     color: var(--text-primary);
-    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "PingFang SC", "Hiragino Sans GB", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
     font-size: 16px;
     line-height: 1.5;
     -webkit-font-smoothing: antialiased;

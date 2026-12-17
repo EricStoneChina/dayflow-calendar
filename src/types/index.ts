@@ -15,6 +15,8 @@ export interface ScheduleEvent {
   notes?: string
   reminder: number
   repeat: RepeatRule
+  rrule?: string
+  exdates?: string[]
   source?: string
   createdAt: string
 }
@@ -40,6 +42,8 @@ export interface ImportEventPayload {
   notes?: string
   reminder?: number
   repeat?: RepeatRule
+  rrule?: string
+  exdates?: string[]
 }
 
 export interface ImportPayload {

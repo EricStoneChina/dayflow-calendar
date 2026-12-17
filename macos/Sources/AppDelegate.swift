@@ -32,18 +32,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             return
         }
 
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1280, height: 860),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
-            backing: .buffered,
-            defer: false
-        )
-        window.title = "Dayflow"
-        window.titleVisibility = .visible
-        window.titlebarAppearsTransparent = false
-        window.contentMinSize = NSSize(width: 980, height: 680)
-        window.backgroundColor = .windowBackgroundColor
-        window.isReleasedWhenClosed = false
+        let window = DayflowWindow(dayflowSize:NSSize(width:1280, height:860))
         window.delegate = self
         dayflowDiagnostic("assigning window content view controller")
         window.contentViewController = webViewController
@@ -62,6 +51,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             webViewController.loadInitialApp()
         }
         dayflowDiagnostic("applicationDidFinishLaunching completed")
+    }
+
+    func windowDidEnterFullScreen(_ notification: Notification) {
+        (notification.object as? DayflowWindow)?.updateControlInsets(fullScreen:true)
+    }
+
+    func windowDidExitFullScreen(_ notification: Notification) {
+        (notification.object as? DayflowWindow)?.updateControlInsets(fullScreen:false)
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
@@ -88,6 +85,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ application: NSApplication) -> Bool {
         true
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        webViewController?.stopCalendarAccess()
     }
 
     private func installMainMenu() {

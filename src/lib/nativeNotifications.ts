@@ -1,4 +1,4 @@
-import { isNativeMacApp, nativeRequest } from '@/lib/nativeBridge'
+import { isNativeApp, nativeRequest } from '@/lib/nativeBridge'
 import type { NativeNotificationItem } from '@/lib/notificationPlan'
 
 export interface NativeNotificationAction {
@@ -8,10 +8,10 @@ export interface NativeNotificationAction {
   occurrenceStart?: string
 }
 
-export { isNativeMacApp }
+export { isNativeApp }
 
 export async function getNativeNotificationPermission(): Promise<NotificationPermission | 'unsupported'> {
-  if (!isNativeMacApp()) return 'unsupported'
+  if (!isNativeApp()) return 'unsupported'
   try {
     const result = await nativeRequest<{ permission?: NotificationPermission }>('notifications.getPermission')
     return result.permission || 'default'
@@ -21,7 +21,7 @@ export async function getNativeNotificationPermission(): Promise<NotificationPer
 }
 
 export async function requestNativeNotificationPermission() {
-  if (!isNativeMacApp()) return 'unsupported' as const
+  if (!isNativeApp()) return 'unsupported' as const
   try {
     const result = await nativeRequest<{ permission?: NotificationPermission }>('notifications.requestPermission', {}, 120_000)
     return result.permission || 'default'
@@ -34,7 +34,7 @@ let reconcileRevision = 0
 let reconcileQueue: Promise<boolean> = Promise.resolve(false)
 
 export function reconcileNativeNotifications(items: NativeNotificationItem[]) {
-  if (!isNativeMacApp()) return Promise.resolve(false)
+  if (!isNativeApp()) return Promise.resolve(false)
   const revision = ++reconcileRevision
   reconcileQueue = reconcileQueue.catch(() => false).then(async () => {
     if (revision !== reconcileRevision) return false
@@ -49,7 +49,7 @@ export function reconcileNativeNotifications(items: NativeNotificationItem[]) {
 }
 
 export async function sendNativeTestNotification() {
-  if (!isNativeMacApp()) return false
+  if (!isNativeApp()) return false
   try {
     const result = await nativeRequest<{ status?: string }>('notifications.test')
     return result.status === 'scheduled'
@@ -59,7 +59,7 @@ export async function sendNativeTestNotification() {
 }
 
 export async function openNativeNotificationSettings() {
-  if (!isNativeMacApp()) return false
+  if (!isNativeApp()) return false
   try {
     const result = await nativeRequest<{ status?: string }>('notifications.openSettings')
     return result.status === 'opened'
@@ -69,7 +69,8 @@ export async function openNativeNotificationSettings() {
 }
 
 export function subscribeNativeNotificationActions(listener: (action: NativeNotificationAction) => void) {
-  if (!isNativeMacApp()) return () => undefined
+  if (!isNativeApp()) return () => undefined
+  if (window.dayflowWindows) return window.dayflowWindows.onNotification(detail => listener(detail as NativeNotificationAction))
   const handler = (event: Event) => {
     const action = (event as CustomEvent<NativeNotificationAction>).detail
     if (action?.entityId && action.kind && action.action) listener(action)
@@ -79,5 +80,5 @@ export function subscribeNativeNotificationActions(listener: (action: NativeNoti
 }
 
 export function notifyNativeReady() {
-  if (isNativeMacApp()) void nativeRequest('app.ready').catch(() => undefined)
+  if (isNativeApp()) void nativeRequest('app.ready').catch(() => undefined)
 }

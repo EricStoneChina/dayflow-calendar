@@ -6,6 +6,9 @@ import { defineConfig } from "vite"
 export default defineConfig({
   base: './',
   plugins: [react()],
+  build: {
+    rollupOptions: { output: { manualChunks: { ical: ['ical.js'] } } },
+  },
   server: {
     port: 3000,
   },

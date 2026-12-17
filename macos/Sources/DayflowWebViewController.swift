@@ -4,15 +4,31 @@ import WebKit
 @MainActor
 final class DayflowWebViewController: NSViewController, WKNavigationDelegate, WKUIDelegate {
     private static let initialURL = URL(string: "dayflow://app/index.html")!
+    private static let calendarAccessPreference = "calendarAccessEnabled"
 
     private let notificationManager: NotificationManager
     private let schemeHandler = DayflowSchemeHandler()
+    private let calendarExchange: CalendarExchange
+    private let registrationProvider: () -> MCPRegistration
+    private let websiteDataStore: WKWebsiteDataStore
+    private var chatGPTURL: URL? {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        return [URL(fileURLWithPath:"/Applications/ChatGPT.app"),home.appendingPathComponent("Applications/ChatGPT.app")]
+            .first { FileManager.default.fileExists(atPath:$0.path) }
+    }
     private var dayflowWebView: WKWebView?
+    private var checkingMCP = false
+    private var generating = false
     private var isBridgeReady = false
+    private var calendarAccessError: String?
     private var queuedNativeActions: [NativeAction] = []
 
-    init(notificationManager: NotificationManager) {
+    init(notificationManager: NotificationManager, calendarExchange: CalendarExchange = CalendarExchange(),
+         websiteDataStore: WKWebsiteDataStore = .default(), registrationProvider: @escaping () -> MCPRegistration = MCPRegistration.local) {
         self.notificationManager = notificationManager
+        self.calendarExchange = calendarExchange
+        self.websiteDataStore = websiteDataStore
+        self.registrationProvider = registrationProvider
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -23,7 +39,7 @@ final class DayflowWebViewController: NSViewController, WKNavigationDelegate, WK
 
     override func loadView() {
         let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = .default()
+        configuration.websiteDataStore = websiteDataStore
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         configuration.setURLSchemeHandler(schemeHandler, forURLScheme: "dayflow")
@@ -47,12 +63,18 @@ final class DayflowWebViewController: NSViewController, WKNavigationDelegate, WK
 
     func loadExternalURL(_ url: URL) {
         guard url.scheme?.lowercased() == "dayflow" else { return }
-        loadAppURL(url)
+        var destination = URLComponents(url: Self.initialURL, resolvingAgainstBaseURL: false)
+        destination?.percentEncodedQuery = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedQuery
+        loadAppURL(destination?.url ?? Self.initialURL)
     }
 
     private func loadAppURL(_ url: URL) {
         isBridgeReady = false
         _ = dayflowWebView?.load(URLRequest(url: url))
+    }
+
+    func stopCalendarAccess() {
+        calendarExchange.stop()
     }
 
     func dispatchNativeAction(_ action: NativeAction) {
@@ -111,6 +133,10 @@ final class DayflowWebViewController: NSViewController, WKNavigationDelegate, WK
         }
     }
 
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        isBridgeReady = false
+    }
+
     func webView(
         _ webView: WKWebView,
         createWebViewWith configuration: WKWebViewConfiguration,
@@ -119,7 +145,7 @@ final class DayflowWebViewController: NSViewController, WKNavigationDelegate, WK
     ) -> WKWebView? {
         guard let url = navigationAction.request.url else { return nil }
         if url.scheme?.lowercased() == "dayflow" {
-            loadAppURL(url)
+            loadExternalURL(url)
         } else if let scheme = url.scheme?.lowercased(), ["http", "https", "mailto"].contains(scheme) {
             NSWorkspace.shared.open(url)
         }
@@ -182,9 +208,100 @@ final class DayflowWebViewController: NSViewController, WKNavigationDelegate, WK
 
         switch type {
         case "app.ready":
+            guard isAppFrame(message.frameInfo) else { return }
             isBridgeReady = true
+            if let window = message.webView?.window as? DayflowWindow {
+                window.updateControlInsets(fullScreen:window.styleMask.contains(.fullScreen))
+            }
+            if UserDefaults.standard.bool(forKey: Self.calendarAccessPreference) {
+                startCalendarAccess()
+            }
             reply(id: id, result: ["status": "ready"])
             flushNativeActions()
+        case "window.drag":
+            guard isBridgeReady, isAppFrame(message.frameInfo), message.webView === dayflowWebView else { return }
+            (message.webView?.window as? DayflowWindow)?.beginHeaderDrag()
+            reply(id:id, result:[:])
+        case "planner.status", "planner.configure", "planner.forget", "planner.generate":
+            guard isBridgeReady, isAppFrame(message.frameInfo), message.webView === dayflowWebView else {
+                reply(id: id, result: ["error":"请重新打开 Dayflow 后重试。"])
+                return
+            }
+            do {
+                if type == "planner.generate" {
+                    guard !generating, let text = payload["text"] as? String else {
+                        throw PlannerError("请等待上次请求完成。")
+                    }
+                    let key = try PlannerKey.read()
+                    generating = true
+                    Task { @MainActor [weak self] in
+                        defer { self?.generating = false }
+                        do {
+                            let json = try await GPTPlanner.generate(text: text, key: key)
+                            self?.reply(id: id, result: ["plan":json])
+                        } catch {
+                            self?.reply(id: id, result: ["error":error.localizedDescription])
+                        }
+                    }
+                } else {
+                    if type == "planner.configure" { try PlannerKey.prompt() }
+                    if type == "planner.forget" { try PlannerKey.forget() }
+                    reply(id: id, result: ["configured":try PlannerKey.exists()])
+                }
+            } catch {
+                reply(id: id, result: ["error":error.localizedDescription])
+            }
+        case "mcp.status", "mcp.connect", "mcp.test":
+            guard isBridgeReady, isAppFrame(message.frameInfo), message.webView === dayflowWebView,
+                  !checkingMCP else {
+                reply(id:id, result:["error":"请等待上次检查完成。"])
+                return
+            }
+            checkingMCP = true
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                defer { self.checkingMCP = false }
+                let registration = self.registrationProvider()
+                let status = await Task.detached { registration.inspect(register: type == "mcp.connect") }.value
+                guard self.isBridgeReady else { return }
+                if type == "mcp.connect", status.state == "bound" {
+                    self.startCalendarAccess()
+                    UserDefaults.standard.set(self.calendarExchange.isRunning, forKey: Self.calendarAccessPreference)
+                }
+                var result = self.calendarAccessStatus()
+                result["state"] = status.state
+                result["hasChatGPT"] = self.chatGPTURL != nil
+                result["message"] = status.message
+                result["node"] = status.node
+                if registration.installed { result["bridge"] = registration.bridge }
+                if (type == "mcp.test" || type == "mcp.connect"), status.state == "bound", self.calendarExchange.isRunning {
+                    result["verified"] = await Task.detached { registration.probe() }.value
+                }
+                self.reply(id:id, result:result)
+            }
+        case "mcp.openClient":
+            guard isBridgeReady, isAppFrame(message.frameInfo), message.webView === dayflowWebView,
+                  let app = chatGPTURL else {
+                reply(id:id, result:["opened":false])
+                return
+            }
+            Task { @MainActor [weak self] in
+                let running = try? await NSWorkspace.shared.openApplication(at:app, configuration:.init())
+                self?.reply(id:id, result:["opened":running != nil])
+            }
+        case "calendar.accessStatus":
+            guard isAppFrame(message.frameInfo) else { return }
+            reply(id: id, result: calendarAccessStatus())
+        case "calendar.setAccess":
+            guard isAppFrame(message.frameInfo), let enabled = payload["enabled"] as? Bool else { return }
+            if enabled {
+                startCalendarAccess()
+            } else {
+                stopCalendarAccess()
+                calendarAccessError = nil
+            }
+            UserDefaults.standard.set(calendarExchange.isRunning, forKey: Self.calendarAccessPreference)
+            reply(id: id, result: calendarAccessStatus())
         case "notifications.getPermission":
             notificationManager.getPermission { @MainActor [weak self] permission in
                 self?.reply(id: id, result: ["permission": permission.rawValue])
@@ -226,10 +343,56 @@ final class DayflowWebViewController: NSViewController, WKNavigationDelegate, WK
             } else {
                 reply(id: id, result: ["error": "Unable to open notification settings"])
             }
+        case "clipboard.copy":
+            guard isAppFrame(message.frameInfo), let text = payload["text"] as? String else { return }
+            NSPasteboard.general.clearContents()
+            reply(id:id, result:["copied": NSPasteboard.general.setString(text, forType: .string)])
         case "files.save":
             saveFile(id: id, payload: payload)
         default:
             reply(id: id, result: ["error": "Unsupported message type: \(type)"])
+        }
+    }
+
+    private func isAppFrame(_ frame: WKFrameInfo) -> Bool {
+        frame.isMainFrame && frame.request.url?.scheme == "dayflow" && frame.request.url?.host == "app"
+    }
+
+    private func calendarAccessStatus() -> [String: Any] {
+        var status: [String: Any] = ["enabled": calendarExchange.isRunning]
+        if let calendarAccessError { status["error"] = calendarAccessError }
+        return status
+    }
+
+    private func startCalendarAccess() {
+        do {
+            try calendarExchange.start { [weak self] command, expiresAt in
+                guard let self else { return #"{"error":"Dayflow is closed."}"# }
+                return await self.dispatchCalendarCommand(command, expiresAt: expiresAt)
+            }
+            calendarAccessError = nil
+        } catch {
+            calendarAccessError = "无法开启日历访问。请确认只运行一个 Dayflow，再试一次。"
+        }
+    }
+
+    private func dispatchCalendarCommand(_ command: String, expiresAt: Double) async -> String {
+        guard isBridgeReady, calendarExchange.isRunning, let webView = dayflowWebView,
+              webView.url?.scheme == "dayflow", webView.url?.host == "app" else {
+            return #"{"error":"Open Dayflow and wait for the calendar to finish loading."}"#
+        }
+        let script = """
+            if (Date.now() >= expiresAt) return JSON.stringify({ error: 'The calendar request expired.' });
+            if (typeof window.__dayflowCalendarCommand !== 'function') {
+                return JSON.stringify({ error: 'Dayflow is still loading.' });
+            }
+            return JSON.stringify(window.__dayflowCalendarCommand(JSON.parse(command)));
+            """
+        do {
+            let result = try await webView.callAsyncJavaScript(script, arguments: ["command": command, "expiresAt": expiresAt], in: nil, contentWorld: .page)
+            return result as? String ?? #"{"error":"Dayflow could not return the calendar result."}"#
+        } catch {
+            return #"{"error":"Dayflow could not complete the calendar request. Check the calendar before retrying a write."}"#
         }
     }
 

@@ -1,8 +1,14 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { CalendarDays, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, Keyboard, Menu, PanelLeftClose, PanelLeftOpen, Plus, Sparkles, Sun } from 'lucide-react'
+import type { MouseEvent } from 'react'
+import { isNativeMacApp, isWindowsApp, nativeRequest } from '@/lib/nativeBridge'
+import { newId } from '@/lib/newId'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { CalendarDays, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, Keyboard, Menu, PanelLeftClose, PanelLeftOpen, PanelRight, Plus, Sparkles, Sun } from 'lucide-react'
 import { Toaster, toast } from 'sonner'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import { MCPDialog } from '@/components/MCPDialog'
+import { useMCP } from '@/hooks/useMCP'
 import { AppSidebar } from '@/components/AppSidebar'
+import { CalendarLabelsDialog } from '@/components/CalendarLabelsDialog'
 import { CalendarViews, DayInspector } from '@/components/CalendarViews'
 import { EventDialog } from '@/components/EventDialog'
 import { ReminderDialog } from '@/components/ReminderDialog'
@@ -11,34 +17,49 @@ import { ShortcutsDialog } from '@/components/ShortcutsDialog'
 import { TodayView } from '@/components/TodayView'
 import { RemindersView } from '@/components/RemindersView'
 import { ImportView } from '@/components/ImportView'
-import { useLocalStorage } from '@/hooks/useLocalStorage'
+import { useToday } from '@/hooks/useToday'
+import { useLibrary } from '@/hooks/useLibrary'
+import { validateBackup } from '@/lib/backup'
 import { CalendarsContext } from '@/hooks/useCalendars'
-import { addDays, createInitialEvents, createInitialReminders, decodeImportLink, downloadFile, eventsForDay, exportICS, formatMonth, localISO, startOfDay } from '@/lib/schedule'
+import { addDays, moveMonth, createInitialEvents, createInitialReminders, decodeImportLink, downloadFile, eventsForDay, exportICS, formatMonth, localISO, startOfDay } from '@/lib/schedule'
+import { runCalendarCommand } from '@/lib/calendarCommands'
 import { buildNativeNotificationPlan } from '@/lib/notificationPlan'
-import { getNativeNotificationPermission, isNativeMacApp, notifyNativeReady, openNativeNotificationSettings, reconcileNativeNotifications, requestNativeNotificationPermission, sendNativeTestNotification, subscribeNativeNotificationActions } from '@/lib/nativeNotifications'
+import { getNativeNotificationPermission, isNativeApp, notifyNativeReady, openNativeNotificationSettings, reconcileNativeNotifications, requestNativeNotificationPermission, sendNativeTestNotification, subscribeNativeNotificationActions } from '@/lib/nativeNotifications'
 import { calendarDefinition, DEFAULT_CALENDARS } from '@/types'
-import type { AppView, CalendarId, CalendarMap, CalendarView, ImportPayload, Reminder, ScheduleEvent } from '@/types'
+import type { AppView, CalendarId, CalendarView, ImportPayload, Reminder, ScheduleEvent } from '@/types'
 import './App.css'
 
+function dragWindow(event: MouseEvent<HTMLDivElement>) {
+  if (event.button !== 0 || event.clientY > 62 || event.ctrlKey || !(event.target instanceof Element)) return
+  const target = event.target
+  if (!target.closest('.top-toolbar') && !target.matches('.desktop-sidebar .app-sidebar')) return
+  if (target.closest('button, input, select, textarea, a, [role="button"]')) return
+  event.preventDefault()
+  void nativeRequest('window.drag').catch(() => undefined)
+}
+
 export default function App() {
-  const [events, setEvents] = useLocalStorage<ScheduleEvent[]>('dayflow-events-v1', createInitialEvents)
-  const [reminders, setReminders] = useLocalStorage<Reminder[]>('dayflow-reminders-v1', createInitialReminders)
-  const [enabledCalendars, setEnabledCalendars] = useLocalStorage<CalendarId[]>('dayflow-calendars-v1', () => ['work', 'personal', 'study', 'health'])
-  const [calendars, setCalendars] = useLocalStorage<CalendarMap>('dayflow-calendar-labels-v1', () => DEFAULT_CALENDARS)
-  const [theme, setTheme] = useLocalStorage<'light' | 'dark'>('dayflow-theme-v1', () => window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
+  const { data, blocked, latest, commit, setEvents, setReminders, setEnabledCalendars, setTheme, setCalendars } = useLibrary()
+  const { events, reminders, enabledCalendars, calendars, theme } = data
+  useEffect(() => {
+    if (blocked) toast.error('本地数据无法读取，已暂停写入。请检查存储权限或在设置中恢复有效备份。', { id: 'blocked', duration: Infinity })
+    else toast.dismiss('blocked')
+  }, [blocked])
   const [view, setView] = useState<AppView>('calendar')
   const [calendarView, setCalendarView] = useState<CalendarView>('month')
   const [selectedDate, setSelectedDate] = useState(new Date())
+  const [inspectorVisible, setInspectorVisible] = useState(true)
   const [sidebarVisible, setSidebarVisible] = useState(true)
   const [mobileSidebar, setMobileSidebar] = useState(false)
   const [eventOpen, setEventOpen] = useState(false)
   const [editingEvent, setEditingEvent] = useState<ScheduleEvent | null>(null)
   const [reminderOpen, setReminderOpen] = useState(false)
   const [editingReminder, setEditingReminder] = useState<Reminder | null>(null)
+  const [calendarLabelsOpen, setCalendarLabelsOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const [pendingPayload, setPendingPayload] = useState<ImportPayload | null>(null)
-  const [notificationState, setNotificationState] = useState<NotificationPermission | 'unsupported'>(() => isNativeMacApp() ? 'default' : 'Notification' in window ? Notification.permission : 'unsupported')
+  const [notificationState, setNotificationState] = useState<NotificationPermission | 'unsupported'>(() => isNativeApp() ? 'default' : 'Notification' in window ? Notification.permission : 'unsupported')
   const [notificationBusy, setNotificationBusy] = useState(false)
   const notified = useRef(new Set<string>())
   const nativeReadySent = useRef(false)
@@ -46,28 +67,35 @@ export default function App() {
   const permissionRevision = useRef(0)
 
   const visibleEvents = useMemo(() => events.filter((event) => enabledCalendars.includes(event.calendar)), [events, enabledCalendars])
-  const todayCount = eventsForDay(visibleEvents, new Date()).length
-  const activeReminderCount = reminders.filter((task) => !task.completed).length
+  const today = useToday()
+  const todayEvents = useMemo(() => eventsForDay(visibleEvents, new Date(today + 'T12:00')), [visibleEvents, today])
+  const activeReminderCount = useMemo(() => reminders.filter(task => !task.completed).length, [reminders])
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark')
     document.documentElement.style.colorScheme = theme
+    if (isWindowsApp()) void nativeRequest('window.theme', {theme}).catch(() => undefined)
   }, [theme])
 
   useEffect(() => {
-    const value = new URLSearchParams(window.location.search).get('import')
-    if (!value) return
-    try {
-      setPendingPayload(decodeImportLink(value))
-      setView('import')
-      window.history.replaceState({}, '', window.location.pathname)
-    } catch {
-      toast.error('导入链接无法识别', { description: '请让 AI 重新生成导入链接。' })
+    const preview = (value: string) => {
+      try {
+        setPendingPayload(decodeImportLink(value))
+        setView('import')
+      } catch {
+        toast.error('导入链接无法识别', { description: '请让 AI 重新生成导入链接。' })
+      }
     }
+    const value = new URLSearchParams(window.location.search).get('import')
+    if (value) {
+      preview(value)
+      window.history.replaceState({}, '', window.location.pathname)
+    }
+    return window.dayflowWindows?.onImport(preview)
   }, [])
 
   useEffect(() => {
-    if (!isNativeMacApp()) return
+    if (!isNativeApp()) return
     const revision = ++permissionRevision.current
     void getNativeNotificationPermission().then((permission) => {
       if (revision === permissionRevision.current) setNotificationState(permission)
@@ -75,7 +103,7 @@ export default function App() {
   }, [])
 
   useEffect(() => {
-    if (isNativeMacApp()) return
+    if (isNativeApp()) return
     function checkNotifications() {
       if (notificationState !== 'granted') return
       const now = Date.now()
@@ -110,7 +138,7 @@ export default function App() {
   }, [events, reminders, notificationState])
 
   useEffect(() => {
-    if (!isNativeMacApp() || notificationState !== 'granted') return
+    if (blocked || !isNativeApp() || notificationState !== 'granted') return
     let active = true
     const synchronize = () => {
       if (!active) return
@@ -125,10 +153,10 @@ export default function App() {
       window.clearInterval(timer)
       window.removeEventListener('focus', synchronize)
     }
-  }, [events, reminders, calendars, notificationState])
+  }, [events, reminders, calendars, notificationState, blocked])
 
   useEffect(() => {
-    if (!isNativeMacApp()) return
+    if (!isNativeApp()) return
     const refreshPermission = () => {
       if (notificationRequesting.current) return
       const revision = ++permissionRevision.current
@@ -157,7 +185,11 @@ export default function App() {
   }
 
   function saveEvent(event: ScheduleEvent) {
-    setEvents((current) => current.some((item) => item.id === event.id) ? current.map((item) => item.id === event.id ? event : item) : [...current, event])
+    if (editingEvent && latest.current.data.events.find((item) => item.id === event.id) !== editingEvent) {
+      toast.error('这项日程已有更新，请重新打开后再编辑。')
+      return
+    }
+    if (!setEvents((current) => current.some((item) => item.id === event.id) ? current.map((item) => item.id === event.id ? event : item) : [...current, event])) return
     setSelectedDate(new Date(event.start))
     setEventOpen(false)
     toast.success(editingEvent ? '日程已更新' : '日程已添加')
@@ -166,7 +198,7 @@ export default function App() {
   function deleteEvent(id: string) {
     const deleted = events.find((event) => event.id === id)
     if (!deleted) return
-    setEvents((current) => current.filter((event) => event.id !== id))
+    if (!setEvents((current) => current.filter((event) => event.id !== id))) return
     setEventOpen(false)
     toast.success('日程已删除', { duration: 5000, action: { label: '撤销', onClick: () => setEvents((current) => current.some((event) => event.id === deleted.id) ? current : [...current, deleted]) } })
   }
@@ -182,17 +214,21 @@ export default function App() {
   }
 
   function saveReminder(reminder: Reminder) {
-    setReminders((current) => current.some((item) => item.id === reminder.id) ? current.map((item) => item.id === reminder.id ? reminder : item) : [...current, reminder])
+    if (editingReminder && latest.current.data.reminders.find(item => item.id === reminder.id) !== editingReminder) {
+      toast.error('这条提醒已有更新，请重新打开后再编辑。')
+      return
+    }
+    if (!setReminders((current) => current.some((item) => item.id === reminder.id) ? current.map((item) => item.id === reminder.id ? reminder : item) : [...current, reminder])) return
     setReminderOpen(false)
     toast.success(editingReminder ? '提醒事项已更新' : '提醒事项已添加')
   }
 
   function toggleReminder(id: string) {
-    setReminders((current) => current.map((task) => task.id === id ? { ...task, completed: !task.completed } : task))
+    if (!setReminders((current) => current.map((task) => task.id === id ? { ...task, completed: !task.completed } : task))) return
   }
 
   useEffect(() => {
-    if (!isNativeMacApp()) return
+    if (!isNativeApp()) return
     return subscribeNativeNotificationActions((action) => {
       if (action.action === 'complete') {
         if (action.kind !== 'reminder') return
@@ -203,7 +239,7 @@ export default function App() {
           setEditingReminder(null)
         }
         if (task.completed) return
-        setReminders((current) => current.map((item) => item.id === action.entityId ? { ...item, completed: true } : item))
+        if (!setReminders((current) => current.map((item) => item.id === action.entityId ? { ...item, completed: true } : item))) return
         toast.success('提醒事项已完成', { description: task.title })
         return
       }
@@ -235,8 +271,32 @@ export default function App() {
     })
   }, [events, reminders, editingReminder, setReminders])
 
+  useLayoutEffect(() => {
+    if (!isNativeApp()) return
+    window.__dayflowCalendarCommand = (command) => {
+      if (latest.current.blocked) return { error: 'Calendar storage unavailable.' }
+      let outcome: ReturnType<typeof runCalendarCommand>
+      try {
+        outcome = runCalendarCommand(command, { events: latest.current.data.events, calendars })
+      } catch (error) {
+        return { error: error instanceof Error ? error.message : 'Dayflow could not process the calendar request.' }
+      }
+      if (outcome.events) {
+        try {
+          if (!setEvents(outcome.events)) return { error: 'Dayflow could not save the event to local storage.' }
+        } catch {
+          return { error: 'Dayflow could not save the event to local storage.' }
+        }
+        toast.success(outcome.result.status === 'created' ? 'ChatGPT 已新建日程' : 'ChatGPT 已修改日程', { id: 'mcp-save', duration: 1800, position: 'top-right' })
+      }
+      return { result: outcome.result }
+    }
+    const unsubscribe = window.dayflowWindows?.onCalendar(window.__dayflowCalendarCommand)
+    return () => { unsubscribe?.(); delete window.__dayflowCalendarCommand }
+  }, [calendars, latest, setEvents])
+
   useEffect(() => {
-    if (!isNativeMacApp() || nativeReadySent.current) return
+    if (!isNativeApp() || nativeReadySent.current) return
     nativeReadySent.current = true
     notifyNativeReady()
   }, [])
@@ -244,13 +304,13 @@ export default function App() {
   function deleteReminder(id: string) {
     const deleted = reminders.find((task) => task.id === id)
     if (!deleted) return
-    setReminders((current) => current.filter((task) => task.id !== id))
+    if (!setReminders((current) => current.filter((task) => task.id !== id))) return
     setReminderOpen(false)
     toast.success('提醒事项已删除', { duration: 5000, action: { label: '撤销', onClick: () => setReminders((current) => current.some((task) => task.id === deleted.id) ? current : [...current, deleted]) } })
   }
 
   function moveEvent(id: string, date: Date) {
-    const original = events.find((event) => event.id === id)
+    const original = latest.current.data.events.find((event) => event.id === id)
     if (!original || original.repeat !== 'none') return
     const originalStart = new Date(original.start)
     const movedStart = new Date(date)
@@ -258,14 +318,14 @@ export default function App() {
     const movedEnd = new Date(movedStart.getTime() + (+new Date(original.end) - +originalStart))
     if (localISO(movedStart) === original.start) return
     const moved = { ...original, start: localISO(movedStart), end: localISO(movedEnd) }
-    setEvents((current) => current.map((event) => event.id === id ? moved : event))
+    if (!setEvents((current) => current.map((event) => event.id === id ? moved : event))) return
     setSelectedDate(date)
-    toast.success(`已移到 ${new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric' }).format(date)}`, { duration: 5000, action: { label: '撤销', onClick: () => setEvents((current) => current.map((event) => event.id === id ? { ...event, start: original.start, end: original.end } : event)) } })
+    toast.success(`已移到 ${new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric' }).format(date)}`, { duration: 5000, action: { label: '撤销', onClick: () => setEvents((current) => current.map((event) => event.id === id && event.start === moved.start && event.end === moved.end ? { ...event, start: original.start, end: original.end } : event)) } })
   }
 
   function moveDate(direction: number) {
     const next = new Date(selectedDate)
-    if (calendarView === 'month') next.setMonth(next.getMonth() + direction)
+    if (calendarView === 'month') { setSelectedDate(moveMonth(next, direction)); return }
     else if (calendarView === 'week') next.setDate(next.getDate() + direction * 7)
     else if (calendarView === 'agenda') next.setDate(next.getDate() + direction * 35)
     else next.setDate(next.getDate() + direction)
@@ -278,17 +338,17 @@ export default function App() {
   }
 
   async function enableNotifications() {
-    if (notificationRequesting.current || (!isNativeMacApp() && !('Notification' in window))) return
+    if (notificationRequesting.current || (!isNativeApp() && !('Notification' in window))) return
     notificationRequesting.current = true
     setNotificationBusy(true)
     const revision = ++permissionRevision.current
     try {
-      const permission = isNativeMacApp()
+      const permission = isNativeApp()
         ? await requestNativeNotificationPermission()
         : await Notification.requestPermission()
       if (revision !== permissionRevision.current) return
       setNotificationState(permission)
-      if (permission === 'granted') toast.success('系统通知已开启', { description: isNativeMacApp() ? '退出 Dayflow 后，macOS 仍会送达已调度的提醒。' : undefined })
+      if (permission === 'granted') toast.success('系统通知已开启', { description: isWindowsApp() ? '关闭窗口后会留在系统托盘。彻底退出后将停止提醒。' : isNativeMacApp() ? '退出 Dayflow 后，macOS 仍会送达已调度的提醒。' : undefined })
       else toast.info('未开启系统通知', { description: '你仍可以在应用内查看到期事项。' })
     } catch {
       toast.error('无法请求通知权限', { description: '请稍后重试或检查系统通知设置。' })
@@ -298,11 +358,23 @@ export default function App() {
     }
   }
 
+  async function disableNotifications() {
+    if (notificationBusy || !isWindowsApp()) return
+    setNotificationBusy(true)
+    try {
+      const result = await nativeRequest('notifications.disable')
+      if (result.permission !== 'default') throw Error()
+      setNotificationState('default')
+      toast.success('系统通知已关闭')
+    } catch { toast.error('未能关闭通知，请重试。') }
+    finally { setNotificationBusy(false) }
+  }
+
   async function testNotification() {
-    if (isNativeMacApp()) {
+    if (isNativeApp()) {
       const sent = await sendNativeTestNotification()
-      if (sent) toast.success('测试通知将在 3 秒后送达', { description: '可以切换到其他应用查看 macOS 系统横幅。' })
-      else toast.error('测试通知发送失败', { description: '请检查 macOS 通知权限后重试。' })
+      if (sent) toast.success('测试通知将在 3 秒后送达', { description: '可以切换到其他应用查看系统横幅。' })
+      else toast.error('测试通知发送失败', { description: '请检查系统通知权限后重试。' })
       return
     }
     if (!('Notification' in window) || Notification.permission !== 'granted') return
@@ -311,17 +383,17 @@ export default function App() {
   }
 
   function importEvents(imported: ScheduleEvent[]) {
-    setEvents((current) => [...current, ...imported])
+    if (!setEvents((current) => [...current, ...imported])) return false
     setSelectedDate(new Date(imported[0].start))
     setCalendarView('month')
     setView('calendar')
     toast.success(`已导入 ${imported.length} 项日程`, { description: '日程已保存到此设备。' })
+    return true
   }
 
   function createCalendar(name: string, color: string) {
-    const id = `custom-${crypto.randomUUID()}`
-    setCalendars((current) => ({ ...current, [id]: calendarDefinition(name, color) }))
-    setEnabledCalendars((current) => [...new Set([...current, id])])
+    const id = `custom-${newId()}`
+    if (!commit({calendars: {...calendars, [id]: calendarDefinition(name, color)}, enabledCalendars: [...enabledCalendars,id]})) return
     toast.success(`已创建“${name}”`, { description: '现在可以在日程和提醒事项中选择它。' })
   }
 
@@ -332,21 +404,24 @@ export default function App() {
     const eventCount = events.filter((event) => event.calendar === id).length
     const reminderCount = reminders.filter((task) => task.list === id).length
     if (!window.confirm(`确定删除“${calendars[id].name}”吗？\n\n${eventCount} 项日程和 ${reminderCount} 项提醒事项将迁移到“${calendars[target].name}”，分类本身无法恢复。`)) return
-    setEvents((current) => current.map((event) => event.calendar === id ? { ...event, calendar: target } : event))
-    setReminders((current) => current.map((task) => task.list === id ? { ...task, list: target } : task))
-    setCalendars((current) => Object.fromEntries(Object.entries(current).filter(([key]) => key !== id)))
-    setEnabledCalendars((current) => current.filter((key) => key !== id))
+    if (!commit({
+      events: events.map(event => event.calendar === id ? {...event,calendar:target} : event),
+      reminders: reminders.map(task => task.list === id ? {...task,list:target} : task),
+      calendars: Object.fromEntries(Object.entries(calendars).filter(([key])=>key!==id)),
+      enabledCalendars: enabledCalendars.filter(key=>key!==id),
+    })) return
     if (editingEvent?.calendar === id) { setEventOpen(false); setEditingEvent(null) }
     if (editingReminder?.list === id) { setReminderOpen(false); setEditingReminder(null) }
     toast.success('自定义日历已删除', { description: `关联内容已迁移到“${calendars[target].name}”。` })
   }
 
   function resetCalendarAppearance() {
-    setCalendars((current) => ({ ...current, ...DEFAULT_CALENDARS }))
+    if (!setCalendars((current) => ({ ...current, ...DEFAULT_CALENDARS }))) return
     toast.success('已恢复默认名称与配色', { description: '你创建的自定义日历保持不变。' })
   }
 
   async function exportBackup() {
+    if (blocked) { toast.error("当前存档无法读取，已取消导出。"); return }
     try {
       const saved = await downloadFile(JSON.stringify({ version: 2, exportedAt: new Date().toISOString(), events, reminders, calendars, enabledCalendars, theme }, null, 2), `Dayflow备份-${new Date().toISOString().slice(0, 10)}.json`, 'application/json')
       if (saved) toast.success('备份已导出')
@@ -356,6 +431,7 @@ export default function App() {
   }
 
   async function exportCalendarFile() {
+    if (blocked) { toast.error("当前存档无法读取，已取消导出。"); return }
     try {
       const saved = await downloadFile(exportICS(events), `Dayflow-${new Date().toISOString().slice(0, 10)}.ics`, 'text/calendar;charset=utf-8')
       if (saved) toast.success('日历文件已导出')
@@ -366,61 +442,23 @@ export default function App() {
 
   async function restoreBackup(file: File) {
     try {
-      const data = JSON.parse(await file.text()) as { events?: ScheduleEvent[]; reminders?: Reminder[]; calendars?: CalendarMap; enabledCalendars?: CalendarId[]; theme?: 'light' | 'dark' }
-      if (!Array.isArray(data.events) || !Array.isArray(data.reminders)) throw new Error('invalid')
-      const restoredCalendars: CalendarMap = data.calendars ? { ...DEFAULT_CALENDARS } : { ...calendars }
-      if (data.calendars && typeof data.calendars === 'object') {
-        Object.entries(data.calendars).forEach(([id, item]) => {
-          if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(id) || ['constructor', 'prototype', '__proto__'].includes(id) || !item || typeof item.name !== 'string') return
-          restoredCalendars[id] = calendarDefinition(item.name.trim().slice(0, 16) || DEFAULT_CALENDARS[id]?.name || '未命名日历', typeof item.color === 'string' ? item.color : DEFAULT_CALENDARS[id]?.color || '#5E5CE6')
-        })
-      }
-      const resolveCalendar = (id: CalendarId) => Object.hasOwn(restoredCalendars, id) ? id : 'work'
-      const validRepeats = new Set(['none', 'daily', 'weekly', 'monthly', 'yearly'])
-      const validPriorities = new Set(['none', 'low', 'medium', 'high'])
-      const sanitizedEvents: ScheduleEvent[] = data.events.flatMap((event) => {
-        if (!event || typeof event.title !== 'string' || !event.title.trim()) return []
-        const startMs = Date.parse(event.start)
-        const endMs = Date.parse(event.end)
-        if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return []
-        return [{
-          id: typeof event.id === 'string' && event.id ? event.id : crypto.randomUUID(),
-          title: event.title.trim(),
-          start: event.start,
-          end: event.end,
-          allDay: Boolean(event.allDay),
-          calendar: resolveCalendar(event.calendar),
-          location: typeof event.location === 'string' && event.location.trim() ? event.location.trim() : undefined,
-          notes: typeof event.notes === 'string' && event.notes.trim() ? event.notes.trim() : undefined,
-          reminder: typeof event.reminder === 'number' && Number.isFinite(event.reminder) && event.reminder >= -1 && event.reminder <= 1_440 ? event.reminder : 15,
-          repeat: validRepeats.has(event.repeat) ? event.repeat : 'none',
-          source: typeof event.source === 'string' ? event.source : undefined,
-          createdAt: typeof event.createdAt === 'string' && Number.isFinite(Date.parse(event.createdAt)) ? event.createdAt : new Date().toISOString(),
-        }]
-      })
-      const sanitizedReminders: Reminder[] = data.reminders.flatMap((task) => {
-        if (!task || typeof task.title !== 'string' || !task.title.trim()) return []
-        const due = typeof task.due === 'string' && task.due.trim() && Number.isFinite(Date.parse(task.due)) ? task.due : undefined
-        return [{
-          id: typeof task.id === 'string' && task.id ? task.id : crypto.randomUUID(),
-          title: task.title.trim(),
-          due,
-          notes: typeof task.notes === 'string' && task.notes.trim() ? task.notes.trim() : undefined,
-          list: resolveCalendar(task.list),
-          priority: validPriorities.has(task.priority) ? task.priority : 'none',
-          completed: Boolean(task.completed),
-          createdAt: typeof task.createdAt === 'string' && Number.isFinite(Date.parse(task.createdAt)) ? task.createdAt : new Date().toISOString(),
-        }]
-      })
-      setEvents(sanitizedEvents)
-      setReminders(sanitizedReminders)
-      setCalendars(restoredCalendars)
-      setEnabledCalendars(Array.isArray(data.enabledCalendars) ? [...new Set(data.enabledCalendars.filter((id) => typeof id === 'string' && Object.hasOwn(restoredCalendars, id)))] : Object.keys(restoredCalendars))
-      if (data.theme === 'light' || data.theme === 'dark') setTheme(data.theme)
+      const raw = JSON.parse(await file.text())
+      const previous = latest.current
+      const next = validateBackup(raw, previous.data.calendars)
+      const warning = previous.blocked ? '本地数据无法读取，恢复将替换当前存档。' :
+        `当前有 ${previous.data.events.length} 个日程和 ${previous.data.reminders.length} 个提醒事项。`
+      if (!window.confirm(`${warning}\n\n将用备份中的 ${next.events.length} 个日程和 ${next.reminders.length} 个提醒事项替换本机数据及设置。此操作无法撤销，建议先导出当前备份。\n\n确定恢复吗？`)) return
+      if (latest.current !== previous) { toast.error('日历在确认时已有更新，请重新选择备份。'); return }
+      if (!commit(next, true)) return
+      setEventOpen(false)
+      setReminderOpen(false)
       setSettingsOpen(false)
+      setView('calendar')
+      toast.dismiss()
       toast.success('备份与个性化设置已恢复')
-    } catch {
-      toast.error('备份文件无效', { description: '请选择由Dayflow导出的 JSON 备份。' })
+    } catch (error) {
+      const message = error instanceof SyntaxError ? '请检查 JSON 文件是否完整。' : error instanceof Error ? error.message : '请选择 Dayflow 备份。'
+      toast.error('恢复已取消，原数据未更改', { description: message })
     }
   }
 
@@ -445,48 +483,89 @@ export default function App() {
     return () => window.removeEventListener('keydown', handleShortcut)
   }, [])
 
+  const connection = useMCP()
+  function showMCP() {
+    setMobileSidebar(false)
+    setSettingsOpen(false)
+    connection.show()
+  }
+  const sidebar = <AppSidebar blocked={blocked} view={view} onViewChange={changeView} enabledCalendars={enabledCalendars}
+    onToggleCalendar={(id) => setEnabledCalendars((current) => current.includes(id) ? current.filter((item) => item !== id) : [...current, id])}
+    todayCount={todayEvents.length} reminderCount={activeReminderCount}
+    onEditCalendars={() => { setCalendarLabelsOpen(true); setMobileSidebar(false) }}
+    onOpenSettings={() => { setSettingsOpen(true); setMobileSidebar(false) }}
+    mcpLabel={connection.native ? connection.label : undefined} mcpActive={connection.active} onOpenMCP={showMCP} />
   const calendarViewProps = {
     events: visibleEvents, reminders, selectedDate, calendarView, onSelectDate: setSelectedDate,
-    onOpenEvent: openEvent, onOpenReminder: openReminder, onCreateEvent: createEvent, onShowDay: showDay, onMoveEvent: moveEvent,
+    onOpenEvent: openEvent, onOpenReminder: openReminder, onCreateEvent: createEvent, onShowDay: showDay, onMoveEvent: moveEvent, onToggleReminder: toggleReminder, inspectorVisible,
   }
 
-  return <CalendarsContext.Provider value={calendars}><div className={`app-shell ${sidebarVisible ? '' : 'sidebar-hidden'}`}>
-    <div className={`desktop-sidebar ${sidebarVisible ? '' : 'collapsed'}`}><AppSidebar view={view} onViewChange={changeView} enabledCalendars={enabledCalendars} onToggleCalendar={(id) => setEnabledCalendars((current) => current.includes(id) ? current.filter((item) => item !== id) : [...current, id])} todayCount={todayCount} reminderCount={activeReminderCount} onOpenSettings={() => setSettingsOpen(true)} /></div>
-    {mobileSidebar && <div className="mobile-sidebar-overlay" onClick={() => setMobileSidebar(false)}><div onClick={(e) => e.stopPropagation()}><AppSidebar view={view} onViewChange={changeView} enabledCalendars={enabledCalendars} onToggleCalendar={(id) => setEnabledCalendars((current) => current.includes(id) ? current.filter((item) => item !== id) : [...current, id])} todayCount={todayCount} reminderCount={activeReminderCount} onOpenSettings={() => { setSettingsOpen(true); setMobileSidebar(false) }} /></div></div>}
+  return <CalendarsContext.Provider value={calendars}><div
+    className={`app-shell ${sidebarVisible ? '' : 'sidebar-hidden'} ${isWindowsApp() ? 'windows-window' : isNativeMacApp() ? 'mac-window' : ''}`}
+    onMouseDown={isNativeMacApp() ? dragWindow : undefined}>
+    <div className={`desktop-sidebar ${sidebarVisible ? '' : 'collapsed'}`}>{sidebar}</div>
+    {mobileSidebar && <div className="mobile-sidebar-overlay" onClick={() => setMobileSidebar(false)}><div onClick={(e) => e.stopPropagation()}>{sidebar}</div></div>}
     <div className="app-content">
-      <header className="top-toolbar">
+      <header className={view === 'calendar' ? 'top-toolbar calendar-toolbar' : 'top-toolbar'}>
         <button className="icon-button desktop-sidebar-toggle" onClick={() => setSidebarVisible((value) => !value)} aria-label={sidebarVisible ? '隐藏侧栏' : '显示侧栏'}>{sidebarVisible ? <PanelLeftClose size={19} /> : <PanelLeftOpen size={19} />}</button>
         <button className="icon-button mobile-menu-button" onClick={() => setMobileSidebar(true)} aria-label="打开导航"><Menu size={20} /></button>
-        <div className="toolbar-context">{view === 'calendar' ? <><button className="today-button" onClick={() => setSelectedDate(new Date())}>今天</button><div className="date-nav"><button onClick={() => moveDate(-1)} aria-label="上一时间段"><ChevronLeft size={18} /></button><button onClick={() => moveDate(1)} aria-label="下一时间段"><ChevronRight size={18} /></button></div></> : <span>{view === 'today' ? '今日概览' : view === 'reminders' ? '我的清单' : '开放日程导入'}</span>}</div>
+        {view === 'calendar' ? <>
+          <div className="calendar-heading"><h1>{calendarView === 'agenda' ? '日程列表' : formatMonth(selectedDate)}</h1></div>
+          <div className="toolbar-context">
+            <div className="date-nav">
+              <button onClick={() => moveDate(-1)} aria-label="上一时间段"><ChevronLeft size={18} /></button>
+              <button onClick={() => moveDate(1)} aria-label="下一时间段"><ChevronRight size={18} /></button>
+            </div>
+            <button className="today-button" onClick={() => setSelectedDate(new Date())}>今天</button>
+          </div>
+          <div className="toolbar-spacer" />
+          <div className="view-segmented" role="group" aria-label="日历视图">
+            {(['month', 'week', 'day', 'agenda'] as CalendarView[]).map((item) =>
+              <button key={item} aria-pressed={calendarView === item} className={calendarView === item ? 'active' : ''} onClick={() => setCalendarView(item)}>
+                {({ month: '月', week: '周', day: '日', agenda: '列表' })[item]}
+              </button>)}
+          </div>
+        </> : <div className="toolbar-context"><span>{view === 'today' ? '今日概览' : view === 'reminders' ? '我的清单' : 'AI 导入'}</span></div>}
         <div className="toolbar-spacer" />
         <button className="icon-button shortcuts-trigger" onClick={() => setShortcutsOpen(true)} aria-label="键盘快捷键" title="键盘快捷键（?）"><Keyboard size={18} /></button>
-        {view !== 'import' && <button className="toolbar-ai-button" onClick={() => setView('import')}><Sparkles size={16} /><span>AI 导入</span></button>}
-        <DropdownMenu><DropdownMenuTrigger asChild><button className="add-button"><Plus size={17} /><span>新建</span><ChevronDown size={13} /></button></DropdownMenuTrigger><DropdownMenuContent align="end" className="quick-add-menu"><DropdownMenuItem onSelect={() => createEvent()}><CalendarDays size={16} />新建日程</DropdownMenuItem><DropdownMenuItem onSelect={createReminder}><CheckCircle2 size={16} />新建提醒事项</DropdownMenuItem></DropdownMenuContent></DropdownMenu>
+        <DropdownMenu><DropdownMenuTrigger asChild><button className="add-button" aria-label="新建"><Plus size={17} /><span>新建</span><ChevronDown size={13} /></button></DropdownMenuTrigger><DropdownMenuContent align="end" className="quick-add-menu"><DropdownMenuItem onSelect={() => createEvent()}><CalendarDays size={16} />新建日程</DropdownMenuItem><DropdownMenuItem onSelect={createReminder}><CheckCircle2 size={16} />新建提醒事项</DropdownMenuItem></DropdownMenuContent></DropdownMenu>
+        {view === 'calendar' && <button className="icon-button inspector-toggle" onClick={() => setInspectorVisible(current => !current)} aria-label={inspectorVisible ? '隐藏当天详情' : '显示当天详情'} title="当天详情" aria-pressed={inspectorVisible}><PanelRight size={18} /></button>}
       </header>
 
-      {view === 'calendar' && <div className="calendar-screen"><main className="calendar-main"><div className="calendar-heading"><div><h1>{calendarView === 'agenda' ? '日程' : formatMonth(selectedDate)}</h1><p>{calendarView === 'month' ? `${eventsForDay(visibleEvents, selectedDate).length} 项安排在选中的日期` : calendarView === 'agenda' ? '按时间顺序查看所有安排' : '点击日程可查看和编辑详情'}</p></div><div className="view-segmented" aria-label="日历视图">{(['month', 'week', 'day', 'agenda'] as CalendarView[]).map((item) => <button key={item} className={calendarView === item ? 'active' : ''} onClick={() => setCalendarView(item)}>{({ month: '月', week: '周', day: '日', agenda: '列表' })[item]}</button>)}</div></div><CalendarViews {...calendarViewProps} /></main><DayInspector {...calendarViewProps} /></div>}
-      {view === 'today' && <TodayView events={visibleEvents} reminders={reminders} onOpenEvent={openEvent} onOpenReminder={openReminder} onToggleReminder={toggleReminder} onCreateEvent={() => createEvent(new Date())} onOpenImport={() => setView('import')} onShowCalendar={() => { setSelectedDate(new Date()); setView('calendar') }} />}
-      {view === 'reminders' && <RemindersView reminders={reminders} onOpenReminder={openReminder} onToggleReminder={toggleReminder} onCreateReminder={createReminder} />}
-      {view === 'import' && <ImportView events={events} pendingPayload={pendingPayload} onConsumePending={() => setPendingPayload(null)} onImport={importEvents} />}
+      {view === 'calendar' && <div className={`calendar-screen ${inspectorVisible ? '' : 'no-inspector'}`}>
+        <main className="calendar-main"><CalendarViews {...calendarViewProps} /></main>
+        {inspectorVisible && <DayInspector {...calendarViewProps} />}
+      </div>}
+      {view === 'today' && <TodayView occurrences={todayEvents} today={today} reminders={reminders} onOpenEvent={openEvent} onOpenReminder={openReminder} onToggleReminder={toggleReminder} onCreateEvent={() => createEvent(new Date())} onOpenImport={() => setView('import')} onShowCalendar={() => { setSelectedDate(new Date()); setView('calendar') }} />}
+      {view === 'reminders' && <RemindersView today={today} reminders={reminders} onOpenReminder={openReminder} onToggleReminder={toggleReminder} onCreateReminder={createReminder} />}
+      {view === 'import' && <ImportView onOpenMCP={connection.native ? showMCP : undefined} events={events} pendingPayload={pendingPayload} onConsumePending={() => setPendingPayload(null)} onImport={importEvents} />}
 
       <nav className="mobile-bottom-nav" aria-label="移动端导航">{([{ id: 'today', label: '今天', icon: Sun }, { id: 'calendar', label: '日历', icon: CalendarDays }, { id: 'reminders', label: '提醒', icon: CheckCircle2 }, { id: 'import', label: 'AI 导入', icon: Sparkles }] as const).map((item) => <button key={item.id} className={view === item.id ? 'active' : ''} onClick={() => setView(item.id)}><item.icon size={20} /><span>{item.label}</span></button>)}</nav>
     </div>
 
     {eventOpen && <EventDialog key={editingEvent?.id || 'new-event'} open event={editingEvent} defaultDate={selectedDate} onOpenChange={setEventOpen} onSave={saveEvent} onDelete={deleteEvent} />}
     {reminderOpen && <ReminderDialog key={editingReminder?.id || 'new-reminder'} open reminder={editingReminder} defaultDate={selectedDate} onOpenChange={setReminderOpen} onSave={saveReminder} onDelete={deleteReminder} />}
-    <SettingsDialog
-      open={settingsOpen}
-      onOpenChange={setSettingsOpen}
-      theme={theme}
-      onThemeChange={setTheme}
+    {connection.native && <MCPDialog connection={connection} />}
+    {calendarLabelsOpen && <CalendarLabelsDialog
+      open
+      onOpenChange={setCalendarLabelsOpen}
       calendars={calendars}
       onCalendarsChange={setCalendars}
       onCreateCalendar={createCalendar}
       onDeleteCalendar={deleteCalendar}
       onResetCalendars={resetCalendarAppearance}
+    />}
+    <SettingsDialog
+      mcpLabel={connection.label}
+      onOpenMCP={showMCP}
+      open={settingsOpen}
+      onOpenChange={setSettingsOpen}
+      theme={theme}
+      onThemeChange={setTheme}
       notificationState={notificationState}
       notificationBusy={notificationBusy}
       onEnableNotifications={enableNotifications}
+      onDisableNotifications={disableNotifications}
       onTestNotification={testNotification}
       onOpenNotificationSettings={() => void openNativeNotificationSettings()}
       onExportICS={() => void exportCalendarFile()}
@@ -494,14 +573,13 @@ export default function App() {
       onImportJSON={restoreBackup}
       onReset={() => {
         if (window.confirm('确定恢复示例数据吗？当前的日程和提醒事项会被替换。')) {
-          setEvents(createInitialEvents())
-          setReminders(createInitialReminders())
+          if (!commit({events:createInitialEvents(), reminders:createInitialReminders()})) return
           setSettingsOpen(false)
           toast.success('已恢复示例数据')
         }
       }}
     />
     <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
-    <Toaster position="bottom-center" closeButton toastOptions={{ className: 'app-toast' }} />
+    <Toaster theme={theme} position="bottom-center" closeButton toastOptions={{ className: 'app-toast' }} />
   </div></CalendarsContext.Provider>
 }
