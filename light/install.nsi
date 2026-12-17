@@ -68,7 +68,11 @@ Section "Dayflow"
   !insertmacro CheckUnlocked "Dayflow.exe"
   !insertmacro CheckUnlocked "resources\DayflowMCP.exe"
   SetOutPath "$INSTDIR"
-  File /r "${INPUT_DIR}/*"
+  !ifdef NSIS_WIN32_MAKENSIS
+    File /r "${INPUT_DIR}\*"
+  !else
+    File /r "${INPUT_DIR}/*"
+  !endif
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateShortcut "$SMPROGRAMS\Dayflow 轻量版.lnk" "$INSTDIR\Dayflow.exe" "" "$INSTDIR\Dayflow.exe" 0
   CreateShortcut "$DESKTOP\Dayflow 轻量版.lnk" "$INSTDIR\Dayflow.exe" "" "$INSTDIR\Dayflow.exe" 0

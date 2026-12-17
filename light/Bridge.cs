@@ -9,7 +9,9 @@ using System.Threading.Tasks;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 partial class Host {
- static readonly string Helper=Path.Combine(Root,"resources","DayflowMCP.exe"), Session=Path.Combine(Local,"bridge.json");
+ // Partial class field initialization order depends on the compiler input order.
+ static string Helper => Path.Combine(Root,"resources","DayflowMCP.exe");
+ static string Session => Path.Combine(Local,"bridge.json");
  static readonly Encoding Utf=new UTF8Encoding(false,true);
  string channel,secret,request;
  NamedPipeServerStream server;
